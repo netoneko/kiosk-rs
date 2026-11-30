@@ -13,7 +13,6 @@ use std::time::Instant;
 
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{Kind, RenderElementStates};
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::utils::{
     send_frames_surface_tree, surface_primary_scanout_output,
     update_surface_primary_scanout_output, with_surfaces_surface_tree,
@@ -30,18 +29,19 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{CompositorClientState, CompositorState, with_states};
+#[cfg(feature = "drm")]
 use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::ShmState;
 
-use crate::backend::drm::DrmBackend;
+use crate::backend::{Backend, RendererImpl};
 use crate::cli::Binding;
 use crate::focus::FocusTarget;
 
 /// The render element type. Windows, popups, and the cursor are all Wayland
 /// surface trees, so one element type covers every layer.
-pub type Element = WaylandSurfaceRenderElement<GlesRenderer>;
+pub type Element = WaylandSurfaceRenderElement<RendererImpl>;
 
 pub struct Kiosk {
     pub display_handle: DisplayHandle,
@@ -52,6 +52,7 @@ pub struct Kiosk {
     pub shm_state: ShmState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    #[cfg(feature = "drm")]
     pub dmabuf_state: DmabufState,
 
     // Input.
@@ -78,7 +79,7 @@ pub struct Kiosk {
 
     // Output and rendering.
     pub output: Output,
-    pub backend: DrmBackend,
+    pub backend: Backend,
 
     pub start_time: Instant,
     pub loop_signal: LoopSignal,

@@ -46,17 +46,49 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dependencies.smithay]
 version = "0.7.0"
 default-features = false
-features = [
-    "backend_drm",
-    "backend_egl",
-    "backend_gbm",
-    "backend_libinput",
-    "backend_session_libseat",
-    "backend_udev",
-    "desktop",
-    "renderer_gl",
-    "wayland_frontend",
+# The backend-neutral half; the `drm` and `akuma` features add the rest.
+features = ["desktop", "wayland_frontend"]
+
+# Akuma (feature `akuma`): `/dev/fb0` through Akuma's CPU wgpu backend instead of
+# DRM/GBM/EGL, tty and `/dev/input/mouse0` input instead of libinput. These path
+# dependencies resolve inside the Akuma tree (userspace/graphics/), where this
+# fork is a submodule.
+[dependencies.wgpu]
+version = "30"
+default-features = false
+features = ["std", "custom", "wgsl"]
+optional = true
+
+[dependencies.smithay-wgpu-renderer]
+path = "../smithay-wgpu-renderer"
+optional = true
+
+[dependencies.akuma-cli-wgpu]
+path = "../akuma-cli-wgpu"
+optional = true
+
+[dependencies.akuma-touchpad]
+path = "../../../crates/akuma-touchpad"
+optional = true
+
+[dependencies.akuma-keys]
+path = "../../../crates/akuma-keys"
+optional = true
+
+[features]
+default = ["drm"]
+# Upstream's backend: DRM/KMS, GBM, EGL/GLES, libinput, libseat, udev.
+drm = [
+    "smithay/backend_drm",
+    "smithay/backend_egl",
+    "smithay/backend_gbm",
+    "smithay/backend_libinput",
+    "smithay/backend_session_libseat",
+    "smithay/backend_udev",
+    "smithay/renderer_gl",
 ]
+# Akuma's framebuffer: build with `--no-default-features --features akuma`.
+akuma = ["dep:wgpu", "dep:smithay-wgpu-renderer", "dep:akuma-cli-wgpu", "dep:akuma-touchpad", "dep:akuma-keys"]
 
 [profile.release]
 lto = "thin"

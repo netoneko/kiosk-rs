@@ -4,11 +4,10 @@
 //! focused surface. The only compositor-level interception is `--exit-key`.
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputEvent, KeyState,
+    AbsolutePositionEvent, Axis, InputBackend, AxisSource, ButtonState, Event, InputEvent, KeyState,
     KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchDownEvent,
     TouchMotionEvent as TouchMotionEventTrait, TouchUpEvent,
 };
-use smithay::backend::libinput::LibinputInputBackend;
 use smithay::desktop::{WindowSurfaceType, find_popup_root_surface};
 use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
@@ -71,7 +70,7 @@ impl Kiosk {
     }
 
     /// Dispatch one libinput event.
-    pub fn process_input_event(&mut self, event: InputEvent<LibinputInputBackend>) {
+    pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         // While another VT is in front we hold no DRM master and should not be
         // delivering input to the client.
         if !self.backend.pacer.is_active() {
@@ -111,18 +110,21 @@ impl Kiosk {
         }
     }
 
-    fn on_keyboard(&mut self, event: impl KeyboardKeyEvent<LibinputInputBackend>) {
+    fn on_keyboard<B: InputBackend>(&mut self, event: impl KeyboardKeyEvent<B>) {
+        self.key_raw(event.key_code(), event.state(), event.time_msec());
+    }
+
+    /// One key transition, by XKB keycode (evdev + 8). The libinput path and
+    /// backends without an `InputBackend` (Akuma's tty) both land here.
+    pub fn key_raw(&mut self, code: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
 
         let serial = SERIAL_COUNTER.next_serial();
-        let time = event.time_msec();
         // Remember the timebase so `release_all_keys` can synthesise releases that
         // are not in the past relative to the presses they release.
         self.last_input_time = time;
-        let code = event.key_code();
-        let key_state = event.state();
         let exit_key = self.exit_key;
 
         // The filter is the only place a keycode's keysym is known, because it
@@ -172,7 +174,7 @@ impl Kiosk {
     }
 
     /// Move the pointer, clamped to the output, and update pointer focus.
-    fn move_pointer(&mut self, location: Point<f64, Logical>, time: u32) {
+    pub(crate) fn move_pointer(&mut self, location: Point<f64, Logical>, time: u32) {
         let Some(pointer) = self.pointer.clone() else {
             return;
         };
@@ -199,12 +201,16 @@ impl Kiosk {
         self.render();
     }
 
-    fn on_pointer_button(&mut self, event: impl PointerButtonEvent<LibinputInputBackend>) {
+    fn on_pointer_button<B: InputBackend>(&mut self, event: impl PointerButtonEvent<B>) {
+        self.button_raw(event.button_code(), event.state(), event.time_msec());
+    }
+
+    /// One button transition (`BTN_LEFT` = 0x110 ...), for every backend.
+    pub fn button_raw(&mut self, button: u32, button_state: ButtonState, time: u32) {
         let Some(pointer) = self.pointer.clone() else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
-        let button_state = event.state();
 
         // A press is also a focus request. With one client this only matters when
         // a dialog is stacked over its parent.
@@ -217,16 +223,32 @@ impl Kiosk {
         pointer.button(
             self,
             &ButtonEvent {
-                button: event.button_code(),
+                button,
                 state: button_state,
                 serial,
-                time: event.time_msec(),
+                time,
             },
         );
         pointer.frame(self);
     }
 
-    fn on_pointer_axis(&mut self, event: impl PointerAxisEvent<LibinputInputBackend>) {
+    /// A wheel step: `v120` units per axis (120 = one detent), positive down/right.
+    pub fn wheel_raw(&mut self, dx_v120: i32, dy_v120: i32, time: u32) {
+        let Some(pointer) = self.pointer.clone() else {
+            return;
+        };
+        let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
+        for (axis, v) in [(Axis::Horizontal, dx_v120), (Axis::Vertical, dy_v120)] {
+            if v != 0 {
+                // 15 logical px per detent, libinput's wheel default
+                frame = frame.v120(axis, v).value(axis, v as f64 * 15.0 / 120.0);
+            }
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    fn on_pointer_axis<B: InputBackend>(&mut self, event: impl PointerAxisEvent<B>) {
         let Some(pointer) = self.pointer.clone() else {
             return;
         };
@@ -252,7 +274,7 @@ impl Kiosk {
         pointer.frame(self);
     }
 
-    fn on_touch_down(&mut self, event: impl TouchDownEvent<LibinputInputBackend>) {
+    fn on_touch_down<B: InputBackend>(&mut self, event: impl TouchDownEvent<B>) {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
@@ -277,7 +299,7 @@ impl Kiosk {
         );
     }
 
-    fn on_touch_motion(&mut self, event: impl TouchMotionEventTrait<LibinputInputBackend>) {
+    fn on_touch_motion<B: InputBackend>(&mut self, event: impl TouchMotionEventTrait<B>) {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
@@ -295,7 +317,7 @@ impl Kiosk {
         );
     }
 
-    fn on_touch_up(&mut self, event: impl TouchUpEvent<LibinputInputBackend>) {
+    fn on_touch_up<B: InputBackend>(&mut self, event: impl TouchUpEvent<B>) {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
@@ -311,7 +333,7 @@ impl Kiosk {
     }
 
     /// Map a normalised touch position onto the output.
-    fn touch_location<E: AbsolutePositionEvent<LibinputInputBackend>>(
+    fn touch_location<B: InputBackend, E: AbsolutePositionEvent<B>>(
         &self,
         event: &E,
     ) -> Point<f64, Logical> {

@@ -1,6 +1,9 @@
 //! kiosk-rs: a minimal Wayland compositor that runs one application fullscreen
 //! on one output and exits when it exits.
 
+// The `akuma` backend shares main's setup imports with `run_akuma` only in part.
+#![cfg_attr(feature = "akuma", allow(unused_imports))]
+
 mod backend;
 mod child;
 mod cli;
@@ -8,6 +11,10 @@ mod focus;
 mod handlers;
 mod pacing;
 mod state;
+#[cfg(feature = "akuma")]
+mod run_akuma;
+#[cfg(feature = "akuma")]
+use run_akuma::run;
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
@@ -20,12 +27,19 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+#[cfg(feature = "drm")]
 use smithay::backend::drm::DrmEvent;
+#[cfg(feature = "drm")]
 use smithay::backend::input::InputEvent;
+#[cfg(feature = "drm")]
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+#[cfg(feature = "drm")]
 use smithay::backend::renderer::ImportDma;
+#[cfg(feature = "drm")]
 use smithay::backend::session::libseat::LibSeatSession;
+#[cfg(feature = "drm")]
 use smithay::backend::session::{Event as SessionEvent, Session};
+#[cfg(feature = "drm")]
 use smithay::backend::udev::{UdevBackend, UdevEvent};
 use smithay::desktop::PopupManager;
 use smithay::input::SeatState;
@@ -33,9 +47,11 @@ use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::signals::{Signal, Signals};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as CalloopMode, PostAction};
+#[cfg(feature = "drm")]
 use smithay::reexports::input::Libinput;
 use smithay::reexports::wayland_server::Display;
 use smithay::wayland::compositor::CompositorState;
+#[cfg(feature = "drm")]
 use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::data_device::DataDeviceState;
@@ -44,7 +60,9 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::socket::ListeningSocketSource;
 
+#[cfg(feature = "drm")]
 use crate::backend::discovery;
+#[cfg(feature = "drm")]
 use crate::backend::drm::DrmBackend;
 use crate::child::ChildProcess;
 use crate::cli::Cli;
@@ -234,6 +252,7 @@ fn open_log_sink(path: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+#[cfg(feature = "drm")]
 fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
     let (mut session, session_notifier) =
         LibSeatSession::new().context("failed to open a session (is seatd or logind running?)")?;
@@ -584,6 +603,7 @@ fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
     Ok(code)
 }
 
+#[cfg(feature = "drm")]
 /// Which input capabilities to advertise on the seat.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Capabilities {
@@ -591,6 +611,7 @@ struct Capabilities {
     touch: bool,
 }
 
+#[cfg(feature = "drm")]
 impl Capabilities {
     /// Fold one device's capabilities into the running total.
     ///
@@ -603,6 +624,7 @@ impl Capabilities {
     }
 }
 
+#[cfg(feature = "drm")]
 /// Probe the initial device set for pointer and touch capabilities.
 ///
 /// Dispatching once is what makes libinput emit `DeviceAdded` for devices that
@@ -708,6 +730,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "drm")]
     #[test]
     fn capabilities_default_to_nothing() {
         let caps = Capabilities::default();
@@ -715,6 +738,7 @@ mod tests {
         assert!(!caps.touch);
     }
 
+    #[cfg(feature = "drm")]
     #[test]
     fn one_device_grants_exactly_its_own_capabilities() {
         for (pointer, touch) in [(true, false), (false, true), (true, true), (false, false)] {
@@ -726,6 +750,7 @@ mod tests {
 
     /// The bug the union guards against: a later capability-less device must not
     /// clear what an earlier one established.
+    #[cfg(feature = "drm")]
     #[test]
     fn a_keyboard_after_a_mouse_does_not_clear_the_pointer() {
         let mut caps = Capabilities::default();
@@ -734,6 +759,7 @@ mod tests {
         assert!(caps.pointer, "the mouse was forgotten");
     }
 
+    #[cfg(feature = "drm")]
     #[test]
     fn capabilities_accumulate_across_devices() {
         let mut caps = Capabilities::default();
