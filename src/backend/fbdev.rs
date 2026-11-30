@@ -18,7 +18,7 @@
 //! `SIGUSR1` writes the composited screen to [`SHOT_PATH`] (binary PPM): the
 //! framebuffer is the kiosk's alone, so this is how a remote session sees it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -119,6 +119,9 @@ pub struct FbBackend {
     pub pacer: FramePacer,
     /// A "vblank" timer is pending.
     flip_armed: bool,
+    /// When the frame being presented started: the flip is due one refresh
+    /// after it, not one refresh after the present finished.
+    frame_start: Instant,
     /// `SIGUSR1` asked for a screenshot at the next render.
     pub want_shot: bool,
     /// The screen's size, and the region we own of it (`None`: all of it).
@@ -265,6 +268,7 @@ impl FbBackend {
                 age: 0,
                 pacer: FramePacer::new(),
                 flip_armed: false,
+                frame_start: Instant::now(),
                 want_shot: false,
                 screen,
                 region,
@@ -367,6 +371,7 @@ impl Kiosk {
         }
         self.popups.cleanup();
         self.backend.pacer.begin_render();
+        self.backend.frame_start = Instant::now();
 
         let elements: Vec<Element> = self.render_elements();
         let texture = match self.backend.surface.get_current_texture() {
@@ -385,7 +390,16 @@ impl Kiosk {
                 Ok(mut fb) => backend
                     .damage
                     .render_output(&mut backend.renderer, &mut fb, backend.age, &elements, CLEAR_COLOR)
-                    .map(|r| (r.damage.is_some(), r.states))
+                    .map(|r| {
+                        // What changed since the last present (age 1; the
+                        // whole output at age 0): the present copies only that.
+                        if let Some(rects) = r.damage {
+                            akuma_cli_wgpu::fb::set_present_damage(rects.iter().map(|d| {
+                                (d.loc.x.max(0) as u32, d.loc.y.max(0) as u32, d.size.w.max(0) as u32, d.size.h.max(0) as u32)
+                            }));
+                        }
+                        (r.damage.is_some(), r.states)
+                    })
                     .map_err(|err| anyhow!("{err:?}")),
                 Err(err) => Err(anyhow!("{err}")),
             }
@@ -420,12 +434,14 @@ impl Kiosk {
         self.arm_flip();
     }
 
-    /// The fbdev stand-in for a vblank: one refresh after a present.
+    /// The fbdev stand-in for a vblank: one refresh after the frame **started**,
+    /// so render and present time come out of the interval rather than adding
+    /// to it; a frame that overran fires at once (no catch-up burst: one flip).
     fn arm_flip(&mut self) {
         if self.backend.flip_armed {
             return;
         }
-        let timer = Timer::from_duration(REFRESH);
+        let timer = Timer::from_deadline(self.backend.frame_start + REFRESH);
         match self.loop_handle.insert_source(timer, |_, _, state: &mut Kiosk| {
             state.backend.flip_armed = false;
             state.on_vblank();

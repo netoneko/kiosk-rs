@@ -367,12 +367,20 @@ fn grab_allowed(already_grabbed: bool, owns_serial: bool, owns_previous_serial: 
 
 impl Kiosk {
     /// Put a toplevel's pending state into the only geometry this compositor
-    /// offers: fullscreen at the output's size.
+    /// offers: the output's size, fullscreen — or, with `KIOSK_WINDOWED=1`,
+    /// maximized, so a browser keeps its own toolbar (tabs, address bar).
     pub(crate) fn configure_fullscreen(&self, surface: &ToplevelSurface) {
+        static WINDOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let windowed = *WINDOWED.get_or_init(|| std::env::var_os("KIOSK_WINDOWED").is_some_and(|v| v == "1"));
         let size = self.output_size();
         surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Fullscreen);
-            state.states.unset(xdg_toplevel::State::Maximized);
+            if windowed {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+                state.states.set(xdg_toplevel::State::Maximized);
+            } else {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+                state.states.unset(xdg_toplevel::State::Maximized);
+            }
             state.states.unset(xdg_toplevel::State::Resizing);
             state.size = Some(size);
             state.bounds = Some(size);
