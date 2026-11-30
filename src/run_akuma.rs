@@ -209,12 +209,15 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
             .map_err(|err| anyhow::anyhow!("failed to register KIOSK_CTL: {err}"))?;
     }
 
+    let herdr_handle = herdr.clone();
     if let Some(pane) = herdr {
         let mut last = first;
         loop_handle
             .insert_source(Timer::from_duration(akuma_herdr::POLL), move |_, _, state: &mut Kiosk| {
                 if let Some(now) = pane.query(akuma_herdr::tty_size()) {
-                    if last.map(|l| l.cells) != Some(now.cells) {
+                    if !now.visible {
+                        state.hide();
+                    } else if state.backend.hidden || last.map(|l| l.cells) != Some(now.cells) {
                         state.set_region(RegionSpec::Cells(now.cells));
                     }
                     if last.map(|l| l.focused) != Some(now.focused) {
@@ -260,6 +263,7 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
         popup_count: 0,
         exit_code: None,
     };
+    state.backend.herdr = herdr_handle;
 
     let child = Arc::new(Mutex::new(ChildProcess::spawn(&cli.command, &socket_name)?));
 

@@ -416,6 +416,15 @@ impl Kiosk {
                             self.move_pointer(at, t);
                         }
                     }
+                    // The console moved the pointer over our region (herdr has
+                    // mouse reporting on and routes it to us): where it is, not
+                    // how far the finger went.
+                    kind::ABS => {
+                        let at: smithay::utils::Point<f64, smithay::utils::Logical> =
+                            (f64::from(le16(4)), f64::from(le16(6))).into();
+                        mouse.stroke.lift();
+                        self.move_pointer(at, t);
+                    }
                     kind::LIFT => mouse.stroke.lift(),
                     kind::BUTTON => {
                         let button = match r[1] {
@@ -424,6 +433,12 @@ impl Kiosk {
                             _ => BTN_MIDDLE,
                         };
                         let st = if r[2] != 0 { ButtonState::Pressed } else { ButtonState::Released };
+                        if r[2] != 0 && !self.backend.keys_focused {
+                            if let Some(h) = &self.backend.herdr {
+                                h.focus();
+                                self.backend.keys_focused = true;
+                            }
+                        }
                         self.button_raw(button, st, t);
                     }
                     kind::WHEEL => {

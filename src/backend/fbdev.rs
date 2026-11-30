@@ -126,6 +126,11 @@ pub struct FbBackend {
     pub region: Option<Region>,
     /// Keys go to the client (a herdr pane that is not focused: presses held back).
     pub keys_focused: bool,
+    /// The region is given back to the console (a herdr pane whose tab is not
+    /// on screen): nothing is presented until the next claim.
+    pub hidden: bool,
+    /// Our herdr pane (`KIOSK_HERDR=1`): a click while unfocused focuses it.
+    pub herdr: Option<crate::backend::akuma_herdr::HerdrPane>,
     /// A `/dev/fb0` descriptor for the region ioctl, held open for kiosk's
     /// lifetime: closing any descriptor of the owner gives the screen back.
     region_fd: Option<std::fs::File>,
@@ -264,6 +269,8 @@ impl FbBackend {
                 screen,
                 region,
                 keys_focused: true,
+                hidden: false,
+                herdr: None,
                 region_fd,
                 config,
             },
@@ -302,7 +309,13 @@ impl Kiosk {
                 }
             },
         };
+        let was_hidden = std::mem::take(&mut self.backend.hidden);
         if self.backend.region == Some(r) {
+            if was_hidden {
+                self.backend.age = 0;
+                self.backend.pacer.damage();
+                self.render();
+            }
             return;
         }
         akuma_cli_wgpu::fb::set_present_origin(r.x, r.y);
@@ -328,8 +341,27 @@ impl Kiosk {
         self.render();
     }
 
+    /// Give the screen back to the console and stop presenting, until the next
+    /// [`Kiosk::set_region`] (`akuma_fbdev::region::HIDDEN`).
+    pub fn hide(&mut self) {
+        if self.backend.hidden {
+            return;
+        }
+        let Some(fd) = self.backend.region_fd.as_ref() else { return };
+        let r = Region { x: u32::MAX, y: 0, w: 0, h: 0 };
+        if let Err(err) = set_kernel_region(fd, r) {
+            tracing::warn!("{err:#}");
+            return;
+        }
+        self.backend.hidden = true;
+        tracing::info!("region hidden");
+    }
+
     /// Render and present if something changed and no "flip" is pending.
     pub fn render(&mut self) {
+        if self.backend.hidden {
+            return;
+        }
         if self.backend.pacer.poll() != RenderDecision::Render {
             return;
         }
