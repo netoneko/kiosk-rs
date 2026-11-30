@@ -311,6 +311,11 @@ impl Drop for RawTty {
 /// `/dev/input/mouse0`, non-blocking.
 pub struct Mouse {
     file: File,
+    /// `MOVE` is the finger's absolute pad position: the pointer moves by its
+    /// travel within a stroke, and a new stroke (after `LIFT`) only anchors
+    /// (`akuma_touchpad::stroke`, the console's rule too). Taking `MOVE` as an
+    /// absolute position snapped the pointer to wherever the finger landed.
+    stroke: akuma_touchpad::stroke::Stroke,
 }
 
 impl Mouse {
@@ -322,7 +327,7 @@ impl Mouse {
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open("/dev/input/mouse0")
             .ok()
-            .map(|file| Mouse { file })
+            .map(|file| Mouse { file, stroke: akuma_touchpad::stroke::Stroke::new() })
     }
 
     pub fn fd(&self) -> std::os::fd::BorrowedFd<'_> {
@@ -400,9 +405,13 @@ impl Kiosk {
                 let le16 = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
                 match r[0] {
                     kind::MOVE => {
-                        let at = (le16(4) as f64, le16(6) as f64).into();
-                        self.move_pointer(at, t);
+                        if let Some((dx, dy)) = mouse.stroke.moved(le16(4).into(), le16(6).into()) {
+                            let delta: smithay::utils::Point<f64, smithay::utils::Logical> = (f64::from(dx), f64::from(dy)).into();
+                            let at = self.pointer_location + delta;
+                            self.move_pointer(at, t);
+                        }
                     }
+                    kind::LIFT => mouse.stroke.lift(),
                     kind::BUTTON => {
                         let button = match r[1] {
                             0 => BTN_LEFT,

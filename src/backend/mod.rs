@@ -14,6 +14,8 @@ pub mod drm;
 pub mod fbdev;
 #[cfg(feature = "akuma")]
 pub mod akuma_input;
+#[cfg(feature = "akuma")]
+pub mod akuma_ctl;
 pub mod input;
 
 /// The renderer every surface is drawn with.

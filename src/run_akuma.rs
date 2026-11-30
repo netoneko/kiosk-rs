@@ -13,6 +13,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use super::*;
 use crate::backend::akuma_input::{Keys, Mouse, RawTty};
 use crate::backend::fbdev::FbBackend;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
 /// The framebuffer to drive (`KIOSK_FB` overrides).
 fn fb_path() -> String {
@@ -122,7 +123,10 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
     let keys = Keys::open();
     let tty = RawTty::stdin();
     let mouse = Mouse::open();
-    let pointer = mouse.is_some().then(|| seat.add_pointer());
+    // KIOSK_CTL: scripted pointer input (backend::akuma_ctl); it needs a pointer
+    // even on a machine with no touchpad.
+    let ctl = std::env::var("KIOSK_CTL").ok().filter(|p| !p.is_empty());
+    let pointer = (mouse.is_some() || ctl.is_some()).then(|| seat.add_pointer());
     let keyboard = match (&keys, &tty) {
         (Some(_), _) => "/dev/input/kbd0",
         (None, Some(_)) => "tty (decoded; no /dev/input/kbd0)",
@@ -173,6 +177,17 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
                 },
             )
             .map_err(|err| anyhow::anyhow!("failed to register the pointer: {err}"))?;
+    }
+
+    if let Some(path) = ctl {
+        tracing::info!(%path, "scripted pointer input");
+        let tick = std::time::Duration::from_millis(100);
+        loop_handle
+            .insert_source(Timer::from_duration(tick), move |_, _, state: &mut Kiosk| {
+                state.poll_ctl(&path);
+                TimeoutAction::ToDuration(tick)
+            })
+            .map_err(|err| anyhow::anyhow!("failed to register KIOSK_CTL: {err}"))?;
     }
 
     let pointer_location = {
