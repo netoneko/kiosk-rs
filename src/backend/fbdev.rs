@@ -119,9 +119,13 @@ pub struct FbBackend {
     pub pacer: FramePacer,
     /// A "vblank" timer is pending.
     flip_armed: bool,
-    /// When the frame being presented started: the flip is due one refresh
-    /// after it, not one refresh after the present finished.
+    /// `KIOSK_STATS=1`: frame costs, summed until the next report.
+    stats: Option<FrameStats>,
+    /// When the frame being presented started (`KIOSK_STATS`' frame gaps).
     frame_start: Instant,
+    /// When the last "vblank" fired: the next one is due one refresh later, a
+    /// fixed grid, so neither our render nor the client's adds to the period.
+    last_flip: Instant,
     /// `SIGUSR1` asked for a screenshot at the next render.
     pub want_shot: bool,
     /// The screen's size, and the region we own of it (`None`: all of it).
@@ -269,6 +273,8 @@ impl FbBackend {
                 pacer: FramePacer::new(),
                 flip_armed: false,
                 frame_start: Instant::now(),
+                last_flip: Instant::now(),
+                stats: std::env::var_os("KIOSK_STATS").is_some_and(|v| v == "1").then(FrameStats::default),
                 want_shot: false,
                 screen,
                 region,
@@ -384,6 +390,7 @@ impl Kiosk {
             }
         };
         let mut target = texture.texture.clone();
+        let t_render = Instant::now();
         let result = {
             let backend = &mut self.backend;
             match backend.renderer.bind(&mut target) {
@@ -428,22 +435,33 @@ impl Kiosk {
             self.send_frames();
             return;
         }
+        let t_present = Instant::now();
         self.backend.renderer.queue().present(texture);
+        if let Some(st) = self.backend.stats.as_mut() {
+            st.frame(t_present - t_render, t_present.elapsed(), self.backend.frame_start);
+        }
         self.backend.age = 1;
         self.backend.pacer.frame_queued();
         self.arm_flip();
     }
 
-    /// The fbdev stand-in for a vblank: one refresh after the frame **started**,
-    /// so render and present time come out of the interval rather than adding
-    /// to it; a frame that overran fires at once (no catch-up burst: one flip).
+    /// The fbdev stand-in for a vblank: one refresh after the **last vblank**.
+    ///
+    /// A fixed grid, as a display's is. Anchoring it to this frame's start
+    /// instead added the client's render time to every period: the callback
+    /// went at V0, the client committed at V0+X, and the next callback at
+    /// V0+X+16 ms, so a 9 ms Chromium frame scrolled at 40 fps instead of 60.
+    /// After an idle gap the grid point is in the past and the flip fires at
+    /// once (one flip, no catch-up burst: each needs a new commit).
     fn arm_flip(&mut self) {
         if self.backend.flip_armed {
             return;
         }
-        let timer = Timer::from_deadline(self.backend.frame_start + REFRESH);
-        match self.loop_handle.insert_source(timer, |_, _, state: &mut Kiosk| {
+        let due = (self.backend.last_flip + REFRESH).max(Instant::now());
+        let timer = Timer::from_deadline(due);
+        match self.loop_handle.insert_source(timer, move |_, _, state: &mut Kiosk| {
             state.backend.flip_armed = false;
+            state.backend.last_flip = due;
             state.on_vblank();
             TimeoutAction::Drop
         }) {
@@ -505,4 +523,55 @@ fn write_shot(renderer: &WgpuRenderer, texture: &wgpu::Texture) -> Result<()> {
     }
     std::fs::write(SHOT_PATH, out).with_context(|| format!("failed to write {SHOT_PATH}"))?;
     Ok(())
+}
+
+/// Frame costs over a reporting window (`KIOSK_STATS=1`), logged every
+/// [`FrameStats::EVERY`]: frames, render and present time (mean, max), the
+/// interval between frame starts, and the renderer's pixel counters.
+#[derive(Default)]
+struct FrameStats {
+    since: Option<Instant>,
+    last_start: Option<Instant>,
+    frames: u32,
+    render: Duration,
+    render_max: Duration,
+    present: Duration,
+    present_max: Duration,
+    gap_max: Duration,
+}
+
+impl FrameStats {
+    const EVERY: Duration = Duration::from_secs(2);
+
+    fn frame(&mut self, render: Duration, present: Duration, start: Instant) {
+        let since = *self.since.get_or_insert(start);
+        if let Some(prev) = self.last_start {
+            self.gap_max = self.gap_max.max(start - prev);
+        }
+        self.last_start = Some(start);
+        self.frames += 1;
+        self.render += render;
+        self.render_max = self.render_max.max(render);
+        self.present += present;
+        self.present_max = self.present_max.max(present);
+        if since.elapsed() >= Self::EVERY {
+            let n = self.frames.max(1);
+            let (import, copy, blend) = smithay_wgpu_renderer::stats::take();
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            tracing::info!(
+                "frames {} in {:.1}s: render {:.2} ms (max {:.2}), present {:.2} ms (max {:.2}), max gap {:.1} ms; Mpx import {:.2} copy {:.2} blend {:.2}",
+                self.frames,
+                since.elapsed().as_secs_f64(),
+                ms(self.render) / f64::from(n),
+                ms(self.render_max),
+                ms(self.present) / f64::from(n),
+                ms(self.present_max),
+                ms(self.gap_max),
+                import as f64 / 1e6,
+                copy as f64 / 1e6,
+                blend as f64 / 1e6,
+            );
+            *self = Self { last_start: self.last_start, ..Self::default() };
+        }
+    }
 }
