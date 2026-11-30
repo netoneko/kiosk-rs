@@ -63,8 +63,11 @@ pub struct Kiosk {
     /// when this is `Some`.
     pub pointer: Option<PointerHandle<Self>>,
     pub cursor_status: CursorImageStatus,
+    /// The pointer is somewhere this compositor does not own (Akuma: it left
+    /// our region of the screen); the cursor is not drawn.
+    pub cursor_hidden: bool,
     pub pointer_location: Point<f64, Logical>,
-    pub exit_key: Option<Binding>,
+    pub exit_key: Vec<Binding>,
     /// Keys the client currently believes are held; see `Kiosk::release_all_keys`.
     pub pressed_keys: HashSet<Keycode>,
     /// The most recent *keyboard* event timestamp, in libinput's timebase. Pointer
@@ -191,6 +194,7 @@ impl Kiosk {
         // mean loading an XCursor theme; in practice toolkits load the theme
         // themselves and hand us a surface.
         if self.pointer.is_some()
+            && !self.cursor_hidden
             && let CursorImageStatus::Surface(surface) = self.cursor_status.clone()
         {
             let hotspot = with_states(&surface, |states| {

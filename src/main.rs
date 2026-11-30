@@ -94,7 +94,7 @@ fn main() -> ExitCode {
                 child::preflight(&cli.command)
             }
         })
-        .and_then(|()| cli.exit_key.as_deref().map(cli::parse_binding).transpose())
+        .and_then(|()| cli.exit_key.iter().map(|k| cli::parse_binding(k)).collect::<Result<Vec<_>>>())
     {
         Ok(exit_key) => exit_key,
         Err(err) => {
@@ -253,7 +253,7 @@ fn open_log_sink(path: &Path) -> Result<std::fs::File> {
 }
 
 #[cfg(feature = "drm")]
-fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
+fn run(cli: &Cli, exit_key: Vec<cli::Binding>) -> Result<i32> {
     let (mut session, session_notifier) =
         LibSeatSession::new().context("failed to open a session (is seatd or logind running?)")?;
     let seat_name = session.seat();
@@ -505,6 +505,7 @@ fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
         seat,
         pointer,
         cursor_status: CursorImageStatus::default_named(),
+        cursor_hidden: false,
         pointer_location,
         exit_key,
         pressed_keys: HashSet::new(),

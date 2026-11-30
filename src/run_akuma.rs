@@ -59,7 +59,7 @@ fn ensure_runtime_dir() -> Result<()> {
     Ok(())
 }
 
-pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
+pub fn run(cli: &Cli, exit_key: Vec<cli::Binding>) -> Result<i32> {
     let path = fb_path();
     if cli.list_outputs {
         let fb = akuma_cli_wgpu::fb::FbDevice::open(&path).with_context(|| format!("failed to open {path}"))?;
@@ -246,6 +246,7 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
         seat,
         pointer,
         cursor_status: CursorImageStatus::default_named(),
+        cursor_hidden: false,
         pointer_location,
         exit_key,
         pressed_keys: HashSet::new(),

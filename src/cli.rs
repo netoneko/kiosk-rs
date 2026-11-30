@@ -35,11 +35,12 @@ pub struct Cli {
     #[arg(long, conflicts_with = "command")]
     pub list_outputs: bool,
 
-    /// Keybind that exits the compositor, e.g. Ctrl+Alt+Backspace.
+    /// Keybind that exits the compositor, e.g. Ctrl+Alt+Backspace. Repeatable:
+    /// any of them exits.
     ///
     /// Default is none, so every key reaches the client.
     #[arg(long, value_name = "BINDING")]
-    pub exit_key: Option<String>,
+    pub exit_key: Vec<String>,
 
     /// Write logs to this file instead of stderr.
     #[arg(long, value_name = "PATH")]
@@ -255,6 +256,14 @@ mod tests {
         let b = parse_binding("Ctrl+Alt+BackSpace").unwrap();
         assert!(b.ctrl && b.alt && !b.shift && !b.logo);
         assert_eq!(b.keysym, Keysym::BackSpace);
+
+        // The Akuma launcher's quit keys.
+        let b = parse_binding("Alt+F4").unwrap();
+        assert!(b.alt && !b.ctrl && !b.shift && !b.logo);
+        assert_eq!(b.keysym, Keysym::F4);
+        let b = parse_binding("Super+q").unwrap();
+        assert!(b.logo && !b.alt && !b.ctrl && !b.shift);
+        assert_eq!(b.keysym, Keysym::q);
 
         let b = parse_binding("super+q").unwrap();
         assert!(b.logo && !b.ctrl && !b.alt && !b.shift);

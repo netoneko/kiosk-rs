@@ -125,7 +125,7 @@ impl Kiosk {
         // Remember the timebase so `release_all_keys` can synthesise releases that
         // are not in the past relative to the presses they release.
         self.last_input_time = time;
-        let exit_key = self.exit_key;
+        let exit_key = self.exit_key.clone();
 
         // The filter is the only place a keycode's keysym is known, because it
         // runs with the keymap and current modifier state applied.
@@ -136,10 +136,7 @@ impl Kiosk {
             serial,
             time,
             |_state, modifiers, handle| {
-                let Some(binding) = exit_key else {
-                    return FilterResult::Forward;
-                };
-                if key_state != KeyState::Pressed {
+                if exit_key.is_empty() || key_state != KeyState::Pressed {
                     return FilterResult::Forward;
                 }
                 // Check every keysym this keycode produces, so a binding written
@@ -147,7 +144,7 @@ impl Kiosk {
                 if handle
                     .raw_syms()
                     .iter()
-                    .any(|sym| binding.matches(modifiers, *sym))
+                    .any(|sym| exit_key.iter().any(|b| b.matches(modifiers, *sym)))
                 {
                     // Intercept: the client never sees this press.
                     FilterResult::Intercept(true)

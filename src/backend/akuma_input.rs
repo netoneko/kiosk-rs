@@ -411,6 +411,7 @@ impl Kiosk {
                 match r[0] {
                     kind::MOVE => {
                         if let Some((dx, dy)) = mouse.stroke.moved(le16(4).into(), le16(6).into()) {
+                            self.cursor_hidden = false;
                             let delta: smithay::utils::Point<f64, smithay::utils::Logical> = (f64::from(dx), f64::from(dy)).into();
                             let at = self.pointer_location + delta;
                             self.move_pointer(at, t);
@@ -419,7 +420,12 @@ impl Kiosk {
                     // The console moved the pointer over our region (herdr has
                     // mouse reporting on and routes it to us): where it is, not
                     // how far the finger went.
+                    kind::LEAVE => {
+                        self.cursor_hidden = true;
+                        self.backend.pacer.damage();
+                    }
                     kind::ABS => {
+                        self.cursor_hidden = false;
                         let at: smithay::utils::Point<f64, smithay::utils::Logical> =
                             (f64::from(le16(4)), f64::from(le16(6))).into();
                         mouse.stroke.lift();
