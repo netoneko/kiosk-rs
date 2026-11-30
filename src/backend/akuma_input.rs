@@ -378,6 +378,11 @@ impl Kiosk {
             if self.backend.pacer.is_active() {
                 for r in buf[..n].chunks_exact(akuma_keys::EVENT_BYTES) {
                     let Some(ev) = akuma_keys::decode(r.try_into().unwrap()) else { continue };
+                    // In an unfocused herdr pane the key is someone else's; a
+                    // release still goes through so nothing stays held.
+                    if ev.down && !self.backend.keys_focused {
+                        continue;
+                    }
                     let state = if ev.down { KeyState::Pressed } else { KeyState::Released };
                     let t = now_ms(self);
                     self.key_raw(Keycode::new(u32::from(ev.code) + 8), state, t);

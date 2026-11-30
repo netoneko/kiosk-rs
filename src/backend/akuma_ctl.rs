@@ -13,6 +13,7 @@
 //! | `down [button]`, `up [button]` | one half of a click |
 //! | `wheel DY` | DY detents, positive down |
 //! | `shot` | the `SIGUSR1` screenshot |
+//! | `region X Y W H` | move/resize the owned region (only under `KIOSK_REGION`) |
 //!
 //! Events go through the same `move_pointer`/`button_raw`/`wheel_raw` as
 //! `/dev/input/mouse0`'s records, so a scripted click and a touchpad tap differ
@@ -32,6 +33,7 @@ pub enum Ctl {
     Button(u32, bool),
     Wheel(i32),
     Shot,
+    Region(crate::backend::fbdev::Region),
 }
 
 fn button(word: Option<&str>) -> Option<u32> {
@@ -60,6 +62,10 @@ pub fn parse(line: &str, out: &mut Vec<Ctl>) -> Option<()> {
         "up" => out.push(Ctl::Button(button(w.next())?, false)),
         "wheel" => out.push(Ctl::Wheel(w.next()?.parse().ok()?)),
         "shot" => out.push(Ctl::Shot),
+        "region" => {
+            let rest: Vec<&str> = w.by_ref().collect();
+            out.push(Ctl::Region(crate::backend::fbdev::Region::parse(&rest.join(" "))?));
+        }
         _ => return None,
     }
     w.next().is_none().then_some(())
@@ -87,6 +93,7 @@ impl Kiosk {
                 }
                 Ctl::Wheel(dy) => self.wheel_raw(0, dy * 120, t),
                 Ctl::Shot => self.request_shot(),
+                Ctl::Region(r) => self.set_region(crate::backend::fbdev::RegionSpec::Pixels(r)),
             }
         }
     }
@@ -109,6 +116,10 @@ mod tests {
         assert_eq!(p("down middle"), Some(vec![Ctl::Button(BTN_MIDDLE, true)]));
         assert_eq!(p("wheel -3"), Some(vec![Ctl::Wheel(-3)]));
         assert_eq!(p("shot"), Some(vec![Ctl::Shot]));
+        let r = crate::backend::fbdev::Region { x: 960, y: 40, w: 960, h: 1160 };
+        assert_eq!(p("region 960 40 960 1160"), Some(vec![Ctl::Region(r)]));
+        assert_eq!(p("region 1 2 3"), None);
+        assert_eq!(p("region 1 2 0 4"), None);
     }
 
     #[test]

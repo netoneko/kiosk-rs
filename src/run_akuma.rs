@@ -12,7 +12,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 use super::*;
 use crate::backend::akuma_input::{Keys, Mouse, RawTty};
-use crate::backend::fbdev::FbBackend;
+use crate::backend::akuma_herdr::{self, HerdrPane};
+use crate::backend::fbdev::{FbBackend, Region, RegionSpec};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
 /// The framebuffer to drive (`KIOSK_FB` overrides).
@@ -101,7 +102,25 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
         .map_err(|err| anyhow::anyhow!("failed to register display source: {err}"))?;
 
     // Take the framebuffer: from here the console is muted until we exit.
-    let init = FbBackend::init(&path)?;
+    // KIOSK_REGION=x,y,w,h: own only that rectangle of the screen; the console
+    // draws the rest. KIOSK_HERDR=1: the rectangle is our herdr pane's, followed
+    // as it moves (backend::akuma_herdr).
+    let herdr = match std::env::var("KIOSK_HERDR").as_deref() {
+        Ok("1") => Some(HerdrPane::from_env().context("KIOSK_HERDR=1 outside a herdr pane (no HERDR_PANE_ID)")?),
+        _ => None,
+    };
+    let first = match &herdr {
+        Some(h) => Some(h.query(akuma_herdr::tty_size()).context("herdr did not answer pane.layout")?),
+        None => None,
+    };
+    let spec = match (first, std::env::var("KIOSK_REGION")) {
+        (Some(p), _) => Some(RegionSpec::Cells(p.cells)),
+        (None, Ok(s)) if !s.is_empty() => Some(RegionSpec::Pixels(
+            Region::parse(&s).with_context(|| format!("KIOSK_REGION={s:?}: want x,y,w,h"))?,
+        )),
+        _ => None,
+    };
+    let init = FbBackend::init(&path, spec)?;
     let backend = init.backend;
     let output = init.output;
 
@@ -188,6 +207,25 @@ pub fn run(cli: &Cli, exit_key: Option<cli::Binding>) -> Result<i32> {
                 TimeoutAction::ToDuration(tick)
             })
             .map_err(|err| anyhow::anyhow!("failed to register KIOSK_CTL: {err}"))?;
+    }
+
+    if let Some(pane) = herdr {
+        let mut last = first;
+        loop_handle
+            .insert_source(Timer::from_duration(akuma_herdr::POLL), move |_, _, state: &mut Kiosk| {
+                if let Some(now) = pane.query(akuma_herdr::tty_size()) {
+                    if last.map(|l| l.cells) != Some(now.cells) {
+                        state.set_region(RegionSpec::Cells(now.cells));
+                    }
+                    if last.map(|l| l.focused) != Some(now.focused) {
+                        tracing::info!(focused = now.focused, "herdr pane focus");
+                    }
+                    state.backend.keys_focused = now.focused;
+                    last = Some(now);
+                }
+                TimeoutAction::ToDuration(akuma_herdr::POLL)
+            })
+            .map_err(|err| anyhow::anyhow!("failed to register the herdr poll: {err}"))?;
     }
 
     let pointer_location = {

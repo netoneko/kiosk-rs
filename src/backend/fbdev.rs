@@ -40,6 +40,75 @@ const REFRESH: Duration = Duration::from_millis(16);
 /// Where `SIGUSR1` writes the screen.
 pub const SHOT_PATH: &str = "/tmp/kiosk-shot.ppm";
 
+/// Akuma's `AKUMA_FBIO_SET_REGION` (`crates/akuma-fbdev/src/region.rs`):
+/// `_IOW('F', 0xA0, [u32; 4])`, `x, y, w, h` in screen pixels.
+const AKUMA_FBIO_SET_REGION: libc::c_ulong = 0x4010_46A0;
+
+/// The part of the screen kiosk owns (`KIOSK_REGION=x,y,w,h`, or a `region`
+/// control line): the output is this size and is presented at this origin, and
+/// the kernel's console draws everywhere else (a herdr pane around Chromium).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Region {
+    /// `x,y,w,h` (commas or spaces); `None` if malformed or empty.
+    pub fn parse(s: &str) -> Option<Region> {
+        let mut it = s.split([',', ' ']).filter(|t| !t.is_empty()).map(str::parse::<u32>);
+        let r = Region { x: it.next()?.ok()?, y: it.next()?.ok()?, w: it.next()?.ok()?, h: it.next()?.ok()? };
+        (it.next().is_none() && r.w > 0 && r.h > 0).then_some(r)
+    }
+
+    /// Clamped to a `width x height` screen; `None` if nothing is left.
+    fn clamp(self, width: u32, height: u32) -> Option<Region> {
+        let x = self.x.min(width);
+        let y = self.y.min(height);
+        let r = Region { x, y, w: self.w.min(width - x), h: self.h.min(height - y) };
+        (r.w > 0 && r.h > 0).then_some(r)
+    }
+}
+
+/// `AKUMA_FBIO_SET_REGION_CELLS`: `_IOWR('F', 0xA1, [u32; 4])`.
+const AKUMA_FBIO_SET_REGION_CELLS: libc::c_ulong = 0xC010_46A1;
+
+/// What part of the screen to own, as asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionSpec {
+    /// Screen pixels (`KIOSK_REGION`).
+    Pixels(Region),
+    /// Kernel console cells `col, row, cols, rows` (a herdr pane): the kernel
+    /// converts with its grid and answers in pixels.
+    Cells([u32; 4]),
+}
+
+/// Claim a region given in console cells; the pixels the kernel made of it.
+fn set_kernel_region_cells(fd: &std::fs::File, cells: [u32; 4]) -> Result<Region> {
+    use std::os::fd::AsRawFd;
+    let mut arg = cells;
+    // SAFETY: a 16-byte argument the kernel reads and then overwrites.
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), AKUMA_FBIO_SET_REGION_CELLS as _, arg.as_mut_ptr()) };
+    if rc != 0 {
+        bail!("AKUMA_FBIO_SET_REGION_CELLS {cells:?}: {}", std::io::Error::last_os_error());
+    }
+    Ok(Region { x: arg[0], y: arg[1], w: arg[2], h: arg[3] })
+}
+
+/// Tell the kernel which rectangle is ours; the console repaints the rest.
+fn set_kernel_region(fd: &std::fs::File, r: Region) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let arg: [u32; 4] = [r.x, r.y, r.w, r.h];
+    // SAFETY: a 16-byte argument the kernel only reads; the fd is /dev/fb0.
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), AKUMA_FBIO_SET_REGION as _, arg.as_ptr()) };
+    if rc != 0 {
+        bail!("AKUMA_FBIO_SET_REGION {r:?}: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub struct FbBackend {
     pub renderer: WgpuRenderer,
     surface: wgpu::Surface<'static>,
@@ -52,6 +121,15 @@ pub struct FbBackend {
     flip_armed: bool,
     /// `SIGUSR1` asked for a screenshot at the next render.
     pub want_shot: bool,
+    /// The screen's size, and the region we own of it (`None`: all of it).
+    screen: (u32, u32),
+    pub region: Option<Region>,
+    /// Keys go to the client (a herdr pane that is not focused: presses held back).
+    pub keys_focused: bool,
+    /// A `/dev/fb0` descriptor for the region ioctl, held open for kiosk's
+    /// lifetime: closing any descriptor of the owner gives the screen back.
+    region_fd: Option<std::fs::File>,
+    config: wgpu::SurfaceConfiguration,
 }
 
 pub struct BackendInit {
@@ -72,7 +150,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 }
 
 impl FbBackend {
-    pub fn init(path: &str) -> Result<BackendInit> {
+    pub fn init(path: &str, spec: Option<RegionSpec>) -> Result<BackendInit> {
         // Geometry first, from a probe open: the wgpu surface opens the device
         // itself and falls back to a RAM sink when it cannot, which would
         // composite to nowhere. One process may reopen it after closing.
@@ -84,6 +162,7 @@ impl FbBackend {
             }
             (fb.width as u32, fb.height as u32, fb.id.clone())
         };
+        let screen = (width, height);
 
         let instance = wgpu::Instance::from_custom(akuma_cli_wgpu::wgpu_backend::backend::Instance);
         // SAFETY: the akuma backend ignores the handles (its surface is /dev/fb0);
@@ -107,22 +186,49 @@ impl FbBackend {
                 caps.formats
             );
         }
-        surface.configure(
-            &device,
-            &wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
-                format: TEXTURE_FORMAT,
-                width,
-                height,
-                present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 1,
-                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                view_formats: vec![],
-                color_space: wgpu::SurfaceColorSpace::Auto,
-            },
-        );
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            format: TEXTURE_FORMAT,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 1,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&device, &config);
+        // The surface holds /dev/fb0 now; a second descriptor of the same owner
+        // carries the region ioctl.
+        let (region_fd, region) = match spec {
+            Some(spec) => {
+                let fd = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .with_context(|| format!("failed to reopen {path} for the region"))?;
+                let r = match spec {
+                    RegionSpec::Pixels(r) => {
+                        let r = r.clamp(width, height).context("KIOSK_REGION is off the screen")?;
+                        set_kernel_region(&fd, r)?;
+                        r
+                    }
+                    RegionSpec::Cells(c) => set_kernel_region_cells(&fd, c)?,
+                };
+                akuma_cli_wgpu::fb::set_present_origin(r.x, r.y);
+                tracing::info!(?r, "owning a region of the screen");
+                (Some(fd), Some(r))
+            }
+            None => (None, None),
+        };
+        // The surface was made screen-sized; the region's size from here on.
+        let mut config = config;
+        let (width, height) = region.map_or((width, height), |r| (r.w, r.h));
+        if (config.width, config.height) != (width, height) {
+            config.width = width;
+            config.height = height;
+            surface.configure(&device, &config);
+        }
 
         let output = Output::new(
             format!("fb0-{fb_id}"),
@@ -155,6 +261,11 @@ impl FbBackend {
                 pacer: FramePacer::new(),
                 flip_armed: false,
                 want_shot: false,
+                screen,
+                region,
+                keys_focused: true,
+                region_fd,
+                config,
             },
             output,
         })
@@ -162,6 +273,61 @@ impl FbBackend {
 }
 
 impl Kiosk {
+    /// Move or resize the region we own (a herdr pane moved): the kernel, the
+    /// present origin, the surface, the output mode, and a configure to every
+    /// window. Only when kiosk started with a region (the descriptor is held).
+    pub fn set_region(&mut self, spec: RegionSpec) {
+        let Some(fd) = self.backend.region_fd.as_ref() else {
+            tracing::warn!("region change ignored: kiosk did not start with a region");
+            return;
+        };
+        let (sw, sh) = self.backend.screen;
+        let r = match spec {
+            RegionSpec::Pixels(r) => {
+                let Some(r) = r.clamp(sw, sh) else { return };
+                if self.backend.region == Some(r) {
+                    return;
+                }
+                if let Err(err) = set_kernel_region(fd, r) {
+                    tracing::warn!("{err:#}");
+                    return;
+                }
+                r
+            }
+            RegionSpec::Cells(c) => match set_kernel_region_cells(fd, c) {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::warn!("{err:#}");
+                    return;
+                }
+            },
+        };
+        if self.backend.region == Some(r) {
+            return;
+        }
+        akuma_cli_wgpu::fb::set_present_origin(r.x, r.y);
+        self.backend.region = Some(r);
+        self.backend.config.width = r.w;
+        self.backend.config.height = r.h;
+        self.backend.surface.configure(self.backend.renderer.device(), &self.backend.config);
+        let mode = OutputMode { size: (r.w as i32, r.h as i32).into(), refresh: (1000_000 / REFRESH.as_millis() as i32).max(1) };
+        self.output.set_preferred(mode);
+        self.output.change_current_state(Some(mode), None, None, None);
+        self.backend.damage = OutputDamageTracker::from_output(&self.output);
+        self.backend.age = 0;
+        for w in self.windows.clone() {
+            if let Some(t) = w.toplevel() {
+                self.configure_fullscreen(t);
+                t.send_configure();
+            }
+        }
+        let p = self.pointer_location;
+        self.pointer_location = (p.x.min(f64::from(r.w) - 1.0), p.y.min(f64::from(r.h) - 1.0)).into();
+        tracing::info!(?r, "region changed");
+        self.backend.pacer.damage();
+        self.render();
+    }
+
     /// Render and present if something changed and no "flip" is pending.
     pub fn render(&mut self) {
         if self.backend.pacer.poll() != RenderDecision::Render {
