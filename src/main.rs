@@ -394,6 +394,9 @@ fn run(cli: &Cli, exit_key: Vec<cli::Binding>) -> Result<i32> {
     let xdg_shell_state = XdgShellState::new::<Kiosk>(&display_handle);
     let _xdg_decoration_state = XdgDecorationState::new::<Kiosk>(&display_handle);
     let shm_state = ShmState::new::<Kiosk>(&display_handle, Vec::new());
+    // wp_viewporter: mpv's Wayland outputs refuse to start without it; the surface
+    // render elements already apply a viewport's source and destination.
+    let _viewporter_state = smithay::wayland::viewporter::ViewporterState::new::<Kiosk>(&display_handle);
     // Held as locals until `run` returns, matching `_xdg_decoration_state` above.
     // Dropping these does not withdraw the globals (none of them implement
     // `Drop`); they simply need to outlive the loop.

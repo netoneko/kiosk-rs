@@ -10,7 +10,7 @@ use smithay::wayland::compositor::{
     CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
-use smithay::{delegate_compositor, delegate_shm};
+use smithay::{delegate_compositor, delegate_shm, delegate_viewporter};
 
 use crate::state::{ClientState, Kiosk};
 
@@ -104,3 +104,4 @@ impl ShmHandler for Kiosk {
 
 delegate_compositor!(Kiosk);
 delegate_shm!(Kiosk);
+delegate_viewporter!(Kiosk);
