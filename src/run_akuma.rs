@@ -16,6 +16,31 @@ use crate::backend::akuma_herdr::{self, HerdrPane};
 use crate::backend::fbdev::{FbBackend, Region, RegionSpec};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HerdrMode {
+    /// `KIOSK_HERDR=1`: a herdr pane or an error.
+    Required,
+    /// Unset: the pane if we were started in one, else the whole screen.
+    Auto,
+    /// `KIOSK_HERDR=0`, or an explicit `KIOSK_REGION`.
+    Off,
+}
+
+fn herdr_mode_from(kiosk_herdr: Option<&str>, region: Option<&str>) -> HerdrMode {
+    match kiosk_herdr {
+        Some("1") => HerdrMode::Required,
+        Some("0") => HerdrMode::Off,
+        _ if region.is_some_and(|r| !r.is_empty()) => HerdrMode::Off,
+        _ => HerdrMode::Auto,
+    }
+}
+
+fn herdr_mode() -> HerdrMode {
+    let herdr = std::env::var("KIOSK_HERDR").ok();
+    let region = std::env::var("KIOSK_REGION").ok();
+    herdr_mode_from(herdr.as_deref(), region.as_deref())
+}
+
 /// The framebuffer to drive (`KIOSK_FB` overrides).
 fn fb_path() -> String {
     std::env::var("KIOSK_FB").unwrap_or_else(|_| "/dev/fb0".into())
@@ -104,11 +129,20 @@ pub fn run(cli: &Cli, exit_key: Vec<cli::Binding>) -> Result<i32> {
     // Take the framebuffer: from here the console is muted until we exit.
     // KIOSK_REGION=x,y,w,h: own only that rectangle of the screen; the console
     // draws the rest. KIOSK_HERDR=1: the rectangle is our herdr pane's, followed
-    // as it moves (backend::akuma_herdr).
-    let herdr = match std::env::var("KIOSK_HERDR").as_deref() {
-        Ok("1") => Some(HerdrPane::from_env().context("KIOSK_HERDR=1 outside a herdr pane (no HERDR_PANE_ID)")?),
-        _ => None,
+    // as it moves (backend::akuma_herdr). Started from a herdr pane (HERDR_PANE_ID
+    // set) that is the default, unless KIOSK_HERDR=0 or KIOSK_REGION says otherwise:
+    // full screen under herdr hides herdr while the console still owns the
+    // pointer (herdr's mouse tracking), so the kiosk would get no pointer at all.
+    let herdr = match herdr_mode() {
+        HerdrMode::Required => {
+            Some(HerdrPane::from_env().context("KIOSK_HERDR=1 outside a herdr pane (no HERDR_PANE_ID)")?)
+        }
+        HerdrMode::Auto => HerdrPane::from_env(),
+        HerdrMode::Off => None,
     };
+    if herdr.is_some() {
+        tracing::info!("in a herdr pane: drawing in the pane (KIOSK_HERDR=0 for the whole screen)");
+    }
     let first = match &herdr {
         Some(h) => Some(h.query(akuma_herdr::tty_size()).context("herdr did not answer pane.layout")?),
         None => None,
@@ -326,4 +360,19 @@ pub fn run(cli: &Cli, exit_key: Vec<cli::Binding>) -> Result<i32> {
     let code = state.exit_code.unwrap_or(0);
     tracing::info!(code, "shutting down");
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HerdrMode, herdr_mode_from};
+
+    #[test]
+    fn herdr_mode_defaults_to_the_pane_and_yields_to_explicit_settings() {
+        assert_eq!(herdr_mode_from(None, None), HerdrMode::Auto);
+        assert_eq!(herdr_mode_from(Some(""), Some("")), HerdrMode::Auto);
+        assert_eq!(herdr_mode_from(Some("1"), None), HerdrMode::Required);
+        assert_eq!(herdr_mode_from(Some("1"), Some("0,0,10,10")), HerdrMode::Required);
+        assert_eq!(herdr_mode_from(Some("0"), None), HerdrMode::Off);
+        assert_eq!(herdr_mode_from(None, Some("0,0,10,10")), HerdrMode::Off);
+    }
 }
